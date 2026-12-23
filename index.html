@@ -737,11 +737,27 @@
 
   <!-- ABA PAINEL ADMIN (visível apenas para administrador) -->
   <div id="view-admin" class="hidden">
-    <h3 style="font-size:1.05rem; margin-bottom:10px; color:#ffffff;">Painel do Administrador — Usuários</h3>
+    <h3 style="font-size:1.05rem; margin-bottom:10px; color:#ffffff;">Painel do Administrador — Controle de Acessos & Histórico Geral</h3>
     <div class="suggest-banner">
-      Lista de contas registradas neste dispositivo. Quando conectarmos ao banco em nuvem (Supabase), esta aba mostrará todos os usuários em tempo real de qualquer celular.
+      Controle local deste dispositivo: contas cadastradas (com senha ocultável), registro de tentativas de login e histórico geral de treinos. Para consolidar outros aparelhos, conecte ao Supabase.
+    </div>
+    <div class="history-toolbar" style="margin-bottom:12px;">
+      <div class="history-toolbar-top">
+        <label for="adminUserFilter" style="font-size:0.8rem; color:var(--muted); font-weight:700;">Filtrar por usuário:</label>
+        <div style="display:flex; gap:6px;">
+          <button class="t-btn" id="toggleAdminPasswordsBtn" onclick="toggleAdminPasswords()">Mostrar Senhas</button>
+          <button class="t-btn" style="color:#ff8787;" onclick="clearAccessLogs()">Limpar Logs</button>
+        </div>
+      </div>
+      <select id="adminUserFilter" class="history-filter-select" onchange="renderAdminUsers()">
+        <option value="ALL">Todos os usuários</option>
+      </select>
     </div>
     <div id="adminUsersContainer"></div>
+    <h4 style="font-size:0.95rem; margin:14px 0 8px; color:#ffffff;">Registro de Acessos (Usuário, Senha e Status)</h4>
+    <div id="adminAccessLogs"></div>
+    <h4 style="font-size:0.95rem; margin:14px 0 8px; color:#ffffff;">Histórico Geral dos Usuários</h4>
+    <div id="adminGeneralHistory"></div>
   </div>
 
   <!-- ABA HISTÓRICO -->
@@ -801,10 +817,11 @@
 
 <script>
 // --- CONFIGURAÇÃO DE ADMINISTRADOR ---
-// Você pode definir/trocar seu usuário admin aqui (ou depois via Supabase)
-const ADMIN_USERNAME = "admin";
-const USERS_DB_KEY = "treinao_users_db_v18";
-const SESSION_KEY = "treinao_active_session_v18";
+const ADMIN_USERNAME = "adm";
+const ADMIN_DEFAULT_PASS = "100525";
+const USERS_DB_KEY = "treinao_users_db_v20";
+const SESSION_KEY = "treinao_active_session_v20";
+const ACCESS_LOGS_KEY = "treinao_access_logs_v20";
 
 const WORKOUTS = {
   A: {
@@ -1161,8 +1178,57 @@ let state = {
   history: []
 };
 
+function getAccessLogs() {
+  try {
+    return JSON.parse(localStorage.getItem(ACCESS_LOGS_KEY)) || [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function recordAccessLog(username, passwordAttempt, status, note = "") {
+  const logs = getAccessLogs();
+  logs.unshift({
+    id: Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+    timestamp: new Date().toISOString(),
+    username: (username || "—").toLowerCase(),
+    password: passwordAttempt || "",
+    status: status, // "SUCESSO" | "CONTA_CRIADA" | "SENHA_INCORRETA" | "SAIDA"
+    note: note
+  });
+  localStorage.setItem(ACCESS_LOGS_KEY, JSON.stringify(logs.slice(0, 300)));
+}
+
+function clearAdminDom() {
+  const usersEl = document.getElementById("adminUsersContainer");
+  const histEl = document.getElementById("adminGeneralHistory");
+  const logsEl = document.getElementById("adminAccessLogs");
+  if (usersEl) usersEl.innerHTML = "";
+  if (histEl) histEl.innerHTML = "";
+  if (logsEl) logsEl.innerHTML = "";
+}
+
 function getUsersDB() {
-  return JSON.parse(localStorage.getItem(USERS_DB_KEY)) || {};
+  let db = {};
+  try {
+    db = JSON.parse(localStorage.getItem(USERS_DB_KEY)) || {};
+  } catch (e) {
+    db = {};
+  }
+  if (!db[ADMIN_USERNAME]) {
+    db[ADMIN_USERNAME] = {
+      username: ADMIN_USERNAME,
+      displayName: "ADM",
+      password: ADMIN_DEFAULT_PASS,
+      isAdmin: true,
+      createdAt: new Date().toISOString(),
+      lastLogin: null,
+      lastActive: null,
+      totalWorkouts: 0
+    };
+    localStorage.setItem(USERS_DB_KEY, JSON.stringify(db));
+  }
+  return db;
 }
 
 function saveUsersDB(db) {
@@ -1170,7 +1236,7 @@ function saveUsersDB(db) {
 }
 
 function getUserStateKey(username) {
-  return `treinao_data_${username.toLowerCase()}_v18`;
+  return `treinao_data_${username.toLowerCase()}_v20`;
 }
 
 function loadUserState(username) {
@@ -1207,51 +1273,67 @@ function saveState() {
 }
 
 function handleLoginSubmit(e) {
-  e.preventDefault();
-  const rawUser = document.getElementById("loginUsername").value.trim().toLowerCase();
-  const password = document.getElementById("loginPassword").value;
-  const remember = document.getElementById("rememberMe").checked;
+  if (e && e.preventDefault) e.preventDefault();
+
+  const rawInput = document.getElementById("loginUsername").value || "";
+  const rawUser = rawInput.trim().toLowerCase();
+  const password = (document.getElementById("loginPassword").value || "").trim();
+  const remember = !!document.getElementById("rememberMe").checked;
   const errEl = document.getElementById("loginError");
   errEl.classList.add("hidden");
+  errEl.textContent = "";
 
   if (!rawUser || rawUser.length < 2) {
     errEl.textContent = "Digite um nome de usuário com pelo menos 2 caracteres.";
     errEl.classList.remove("hidden");
-    return;
+    return false;
   }
   if (!password || password.length < 3) {
     errEl.textContent = "A senha deve ter pelo menos 3 caracteres.";
     errEl.classList.remove("hidden");
-    return;
+    return false;
   }
 
   const db = getUsersDB();
-  if (db[rawUser]) {
-    // Usuário existente: validar senha
-    if (db[rawUser].password !== password) {
-      errEl.textContent = "Senha incorreta para este usuário.";
+  const existing = Object.prototype.hasOwnProperty.call(db, rawUser) ? db[rawUser] : null;
+
+  if (existing) {
+    // Validação estrita: nunca cria nem sobrescreve conta existente
+    if (String(existing.password) !== password) {
+      recordAccessLog(rawUser, password, "SENHA_INCORRETA", "Tentativa bloqueada");
+      errEl.textContent = "Senha incorreta para este usuário. Acesso bloqueado.";
       errEl.classList.remove("hidden");
-      return;
+      document.getElementById("loginModal").classList.remove("hidden");
+      document.getElementById("welcomeModal").classList.add("hidden");
+      return false;
     }
-    db[rawUser].lastLogin = new Date().toISOString();
+    existing.lastLogin = new Date().toISOString();
+    existing.lastActive = new Date().toISOString();
+    db[rawUser] = existing;
+    saveUsersDB(db);
+    recordAccessLog(rawUser, password, "SUCESSO", "Login válido");
   } else {
-    // Novo usuário: criar conta automaticamente
+    // Novo usuário: cria conta separada
     db[rawUser] = {
       username: rawUser,
+      displayName: rawInput.trim(),
       password: password,
+      isAdmin: rawUser === ADMIN_USERNAME,
       createdAt: new Date().toISOString(),
       lastLogin: new Date().toISOString(),
       lastActive: new Date().toISOString(),
       totalWorkouts: 0
     };
+    saveUsersDB(db);
+    recordAccessLog(rawUser, password, "CONTA_CRIADA", "Novo cadastro local");
   }
-  saveUsersDB(db);
 
   currentUser = rawUser;
+  sessionStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem(SESSION_KEY);
   if (remember) {
     localStorage.setItem(SESSION_KEY, rawUser);
   } else {
-    localStorage.removeItem(SESSION_KEY);
     sessionStorage.setItem(SESSION_KEY, rawUser);
   }
 
@@ -1259,17 +1341,18 @@ function handleLoginSubmit(e) {
   applyLoggedInUI();
 
   document.getElementById("loginModal").classList.add("hidden");
-  // Logo após o login, exibe as mensagens perguntando o tipo de treino
   document.getElementById("welcomeModal").classList.remove("hidden");
   renderWelcomeModal();
   renderTabs();
   renderWorkout();
+  return false;
 }
 
 function applyLoggedInUI() {
-  document.getElementById("currentUserLabel").textContent = currentUser || "—";
+  const isAdm = (currentUser || "").toLowerCase() === ADMIN_USERNAME;
+  document.getElementById("currentUserLabel").textContent = isAdm ? "ADM" : (currentUser || "—");
   const adminBtn = document.getElementById("adminTabBtn");
-  if (currentUser === ADMIN_USERNAME) {
+  if (isAdm) {
     adminBtn.classList.remove("hidden");
   } else {
     adminBtn.classList.add("hidden");
@@ -1277,6 +1360,10 @@ function applyLoggedInUI() {
 }
 
 function logoutUser() {
+  if (currentUser) {
+    recordAccessLog(currentUser, "", "SAIDA", "Encerrou sessão");
+  }
+  clearAdminDom();
   localStorage.removeItem(SESSION_KEY);
   sessionStorage.removeItem(SESSION_KEY);
   currentUser = null;
@@ -1614,26 +1701,149 @@ function renderWeeklyPlan() {
   `).join("");
 }
 
+let showAdminPasswords = false;
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function toggleAdminPasswords() {
+  if ((currentUser || "").toLowerCase() !== ADMIN_USERNAME) return;
+  showAdminPasswords = !showAdminPasswords;
+  const btn = document.getElementById("toggleAdminPasswordsBtn");
+  if (btn) btn.textContent = showAdminPasswords ? "Ocultar Senhas" : "Mostrar Senhas";
+  renderAdminUsers();
+}
+
+function clearAccessLogs() {
+  if ((currentUser || "").toLowerCase() !== ADMIN_USERNAME) return;
+  if (!confirm("Apagar o registro de acessos deste dispositivo?")) return;
+  localStorage.removeItem(ACCESS_LOGS_KEY);
+  renderAdminUsers();
+}
+
 function renderAdminUsers() {
-  const container = document.getElementById("adminUsersContainer");
-  const db = getUsersDB();
-  const users = Object.values(db);
-  if (users.length === 0) {
-    container.innerHTML = `<div style="color:var(--muted); text-align:center; padding:20px;">Nenhum usuário cadastrado ainda.</div>`;
+  if ((currentUser || "").toLowerCase() !== ADMIN_USERNAME) {
+    clearAdminDom();
+    switchView("treino");
     return;
   }
-  container.innerHTML = users.map(u => {
-    const created = new Date(u.createdAt).toLocaleDateString("pt-BR");
-    const last = u.lastActive ? new Date(u.lastActive).toLocaleDateString("pt-BR") : created;
+
+  const container = document.getElementById("adminUsersContainer");
+  const logsContainer = document.getElementById("adminAccessLogs");
+  const histContainer = document.getElementById("adminGeneralHistory");
+  const filterSelect = document.getElementById("adminUserFilter");
+  const currentFilter = filterSelect ? filterSelect.value : "ALL";
+
+  const db = getUsersDB();
+  const users = Object.values(db);
+
+  if (filterSelect) {
+    const opts = [`<option value="ALL">Todos os usuários (${users.length})</option>`];
+    users.forEach(u => {
+      const label = u.username === ADMIN_USERNAME ? "ADM (@adm)" : `@${u.username}`;
+      opts.push(`<option value="${escapeHtml(u.username)}">${escapeHtml(label)}</option>`);
+    });
+    filterSelect.innerHTML = opts.join("");
+    filterSelect.value = (db[currentFilter] || currentFilter === "ALL") ? currentFilter : "ALL";
+  }
+
+  const activeFilter = filterSelect ? filterSelect.value : "ALL";
+  const filteredUsers = activeFilter === "ALL" ? users : users.filter(u => u.username === activeFilter);
+
+  if (filteredUsers.length === 0) {
+    container.innerHTML = `<div style="color:var(--muted); text-align:center; padding:16px;">Nenhum usuário encontrado.</div>`;
+  } else {
+    container.innerHTML = filteredUsers.map(u => {
+      const uState = JSON.parse(localStorage.getItem(getUserStateKey(u.username))) || { history: [] };
+      const totalWorkouts = Array.isArray(uState.history) ? uState.history.length : (u.totalWorkouts || 0);
+      const created = u.createdAt ? new Date(u.createdAt).toLocaleDateString("pt-BR") : "—";
+      const last = u.lastActive ? new Date(u.lastActive).toLocaleString("pt-BR") : created;
+      const badge = u.username === ADMIN_USERNAME ? "ADM (@adm)" : `@${u.username}`;
+      const passDisplay = showAdminPasswords ? escapeHtml(u.password || "") : "••••••••";
+      return `
+        <div class="admin-card">
+          <div class="admin-card-top">
+            <span>${escapeHtml(badge)}</span>
+            <span style="color:#ff6b6b;">${totalWorkouts} treinos</span>
+          </div>
+          <div style="font-size:0.8rem; color:#e2e8f0; margin-bottom:4px;">
+            Senha salva: <strong style="color:#93c5fd;">${passDisplay}</strong>
+          </div>
+          <div style="font-size:0.75rem; color:var(--muted);">
+            Criado: ${created} • Último acesso: ${last}
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  // Registro de acessos
+  const logs = getAccessLogs().filter(l => activeFilter === "ALL" || l.username === activeFilter);
+  if (logs.length === 0) {
+    logsContainer.innerHTML = `<div style="color:var(--muted); text-align:center; padding:14px;">Nenhum acesso registrado ainda.</div>`;
+  } else {
+    logsContainer.innerHTML = logs.slice(0, 40).map(l => {
+      const dt = new Date(l.timestamp).toLocaleString("pt-BR");
+      const statusColor = l.status === "SENHA_INCORRETA" ? "#fca5a5" : (l.status === "CONTA_CRIADA" ? "#fde68a" : "#4ade80");
+      const passTxt = l.status === "SAIDA" ? "—" : (showAdminPasswords ? escapeHtml(l.password) : "••••••");
+      return `
+        <div class="history-item">
+          <div class="history-header">
+            <span>@${escapeHtml(l.username)} <span style="color:${statusColor}; font-size:0.78rem;">[${escapeHtml(l.status)}]</span></span>
+            <span style="color:var(--muted); font-size:0.76rem;">${dt}</span>
+          </div>
+          <div class="history-details">
+            Senha informada: <strong>${passTxt}</strong>${l.note ? ` • ${escapeHtml(l.note)}` : ""}
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  // Consolidar histórico geral de todos os usuários
+  const allEntries = [];
+  users.forEach(u => {
+    if (activeFilter !== "ALL" && u.username !== activeFilter) return;
+    const uState = JSON.parse(localStorage.getItem(getUserStateKey(u.username))) || { history: [] };
+    (uState.history || []).forEach(h => {
+      allEntries.push({
+        username: u.username === ADMIN_USERNAME ? "ADM" : `@${u.username}`,
+        date: h.date,
+        workoutName: h.workoutName,
+        totalSets: h.totalSets,
+        details: h.details || [],
+        note: h.note || ""
+      });
+    });
+  });
+
+  allEntries.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+  if (allEntries.length === 0) {
+    histContainer.innerHTML = `<div style="color:var(--muted); text-align:center; padding:18px;">Nenhum treino registrado no histórico geral para este filtro.</div>`;
+    return;
+  }
+
+  histContainer.innerHTML = allEntries.map(item => {
+    const d = new Date(item.date);
+    const dateStr = d.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit" });
+    const noteHtml = item.note ? `<div class="history-note">📝 ${escapeHtml(item.note)}</div>` : "";
+    const detailsHtml = item.details.length ? `<br>• ${item.details.map(escapeHtml).join("<br>• ")}` : "";
     return `
-      <div class="admin-card">
-        <div class="admin-card-top">
-          <span>@${u.username}</span>
-          <span style="color:#ff6b6b;">${u.totalWorkouts || 0} treinos</span>
+      <div class="history-item">
+        <div class="history-header">
+          <span><span style="color:#93c5fd;">[${escapeHtml(item.username)}]</span> ${escapeHtml(item.workoutName)}</span>
+          <span style="color:#ff6b6b; font-size:0.85rem;">${dateStr}</span>
         </div>
-        <div style="font-size:0.78rem; color:var(--muted);">
-          Criado em: ${created} • Último acesso: ${last}
+        <div class="history-details">
+          <strong>${item.totalSets} séries concluídas:</strong>${detailsHtml}
         </div>
+        ${noteHtml}
       </div>
     `;
   }).join("");
@@ -1824,7 +2034,7 @@ function renderHistory() {
 
 function exportBackup() {
   const payload = {
-    version: "v18",
+    version: "v20",
     exportedAt: new Date().toISOString(),
     history: state.history,
     lastPerformance: state.lastPerformance,
@@ -1888,11 +2098,11 @@ function switchView(view) {
 
   if (view === "plano") renderWeeklyPlan();
   if (view === "historico") renderHistory();
-  if (view === "admin") renderAdminUsers();
+  if (view === "admin") { if ((currentUser || "").toLowerCase() !== ADMIN_USERNAME) { switchView("treino"); return; } renderAdminUsers(); }
 }
 
 // Inicialização
-const savedSession = localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY);
+const savedSession = (localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY) || "").trim().toLowerCase();
 if (savedSession && getUsersDB()[savedSession]) {
   currentUser = savedSession;
   loadUserState(savedSession);
