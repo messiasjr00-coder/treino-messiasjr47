@@ -254,6 +254,74 @@
     }
     .set-row.done .check-btn { background: var(--primary); border-color: #ffffff; color: #fff; }
 
+    .cardio-addon-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin-top: 12px;
+    }
+    .cardio-toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .cardio-toggle-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.88rem;
+      font-weight: 800;
+      color: #ffffff;
+    }
+    .cardio-toggle-left input {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+    .cardio-fields {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .cardio-field label {
+      display: block;
+      font-size: 0.74rem;
+      color: var(--muted);
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    .cardio-field select, .cardio-field input {
+      width: 100%;
+      background: var(--bg-header);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.84rem;
+    }
+    .cardio-done-row {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--card-inner);
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    .cardio-done-row.done {
+      border-color: #ffffff;
+      background: rgba(217, 30, 42, 0.22);
+    }
+
     /* Observação Rápida antes de Salvar */
     .notes-box {
       background: var(--card);
@@ -619,7 +687,7 @@
       <div class="thinking-emoji-wrap" aria-hidden="true">
         <span class="thinking-emoji-char" role="img" aria-label="Emoji pensativo">🤔</span>
       </div>
-      <h2>Iae pivete, vai treinar o que hoje?</h2>
+      <h2>Selecione o seu treino</h2>
       <div id="modalOptions" class="modal-options"></div>
     </div>
     <div id="modalFeedback" class="redirect-feedback hidden">
@@ -646,7 +714,6 @@
     <!-- Espaçador para manter título centralizado -->
     <div class="top-spacer" aria-hidden="true"></div>
   </div>
-</div>
   <div class="nav-tabs">
     <button class="nav-btn active" onclick="switchView('treino')">Treino Agora</button>
     <button class="nav-btn" onclick="switchView('plano')">Sugestão de Rotina</button>
@@ -684,6 +751,35 @@
 
     <div id="workoutHeaderInfo" style="margin-bottom:12px;"></div>
     <div id="exercisesContainer"></div>
+
+    <!-- FLAG OPCIONAL DE CARDIO AO FINAL DO TREINO -->
+    <div class="cardio-addon-box">
+      <label class="cardio-toggle-row" for="cardioEnabledFlag">
+        <span class="cardio-toggle-left">
+          <input type="checkbox" id="cardioEnabledFlag" onchange="toggleCardioAddon(this.checked)" />
+          <span>Adiocionar cardio?</span>
+        </span>
+        <span style="font-size:0.74rem; color:#93c5fd; font-weight:700;">Opcional</span>
+      </label>
+      <div id="cardioAddonFields" class="cardio-fields hidden">
+        <div class="cardio-field">
+          <label for="cardioTypeSelect">Tipo de cardio</label>
+          <select id="cardioTypeSelect" onchange="updateCardioAddon('type', this.value)">
+            <option value="Caminhada Inclinada (Zona 2)">Caminhada Inclinada (Zona 2)</option>
+            <option value="Bicicleta Ergométrica (Leve/Mod.)">Bicicleta Ergométrica (Leve/Mod.)</option>
+            <option value="Elíptico / Transport (Ritmo Contínuo)">Elíptico / Transport (Ritmo Contínuo)</option>
+          </select>
+        </div>
+        <div class="cardio-field">
+          <label for="cardioDurationInput">Tempo / intensidade</label>
+          <input type="text" id="cardioDurationInput" placeholder="Ex: 15-20 min (120-140 bpm)" oninput="updateCardioAddon('duration', this.value)" />
+        </div>
+        <div class="cardio-done-row" id="cardioDoneRow">
+          <span style="font-size:0.82rem; font-weight:700; color:var(--muted);">Marcar cardio como concluído</span>
+          <button type="button" class="check-btn" id="cardioCheckBtn" onclick="toggleCardioAddonDone()">✓</button>
+        </div>
+      </div>
+    </div>
 
     <!-- OBSERVAÇÃO RÁPIDA DO TREINO -->
     <div class="notes-box">
@@ -757,7 +853,53 @@
 
 <script>
 // --- MODO 100% LOCAL (SEM SUPABASE, SEM LOGIN, SEM PAINEL ADMIN) ---
-const LOCAL_STATE_KEY = "treinao_messiasjr47_local_v23";
+const LOCAL_STATE_KEY = "treinao_messiasjr47_local_v25";
+
+let state = {
+  activeWorkout: "A",
+  globalOption: 0,
+  progress: {},
+  openExecutions: {},
+  lastPerformance: {},
+  notes: {},
+  cardioAddon: {},
+  history: []
+};
+
+function migrateLegacyLocalData() {
+  try {
+    if (localStorage.getItem(LOCAL_STATE_KEY)) return;
+    const keys = Object.keys(localStorage).filter(k => k.startsWith("treinao_data_") && k.endsWith("_v21"));
+    for (const k of keys) {
+      const parsed = JSON.parse(localStorage.getItem(k));
+      if (parsed && (Array.isArray(parsed.history) && parsed.history.length > 0 || Object.keys(parsed.progress || {}).length > 0)) {
+        localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(parsed));
+        break;
+      }
+    }
+  } catch (e) {}
+}
+
+function loadLocalState() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LOCAL_STATE_KEY));
+    if (saved) {
+      state = saved;
+      if (!state.openExecutions) state.openExecutions = {};
+      if (!state.lastPerformance) state.lastPerformance = {};
+      if (!state.notes) state.notes = {};
+      if (!state.cardioAddon) state.cardioAddon = {};
+      if (!state.history) state.history = [];
+      if (!state.progress) state.progress = {};
+      if (!state.activeWorkout) state.activeWorkout = "A";
+      if (typeof state.globalOption !== "number") state.globalOption = 0;
+    }
+  } catch (e) {}
+}
+
+function saveState() {
+  localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(state));
+}
 
 const WORKOUTS = {
   A: {
@@ -1026,7 +1168,7 @@ const WORKOUTS = {
   },
   E: {
     title: "Ombro, Antebraço e Cardio",
-    subtitle: "Deltoides + Trapézio + Antebraço + Cardio",
+    subtitle: "Deltoides + Trapézio + Antebraço",
     exercises: [
       {
         focus: "Deltoide Anterior",
@@ -1087,18 +1229,7 @@ const WORKOUTS = {
           "https://fitnessprogramer.com/wp-content/uploads/2021/02/Reverse-Wrist-Curl.gif"
         ],
         sets: 3, reps: "15-20", rest: 50, restText: "45-60s"
-      },
-      {
-        focus: "Cardio (120-140 bpm)",
-        options: ["Caminhada Inclinada (Zona 2)", "Bicicleta Ergométrica (Leve/Mod.)", "Elíptico / Transport (Ritmo Contínuo)"],
-        imgs: [
-          "https://static.exercisedb.dev/media/rjiM4L3.gif",
-          "https://i.pinimg.com/originals/f1/55/97/f1559725611bf96c448c76629a9bc890.gif",
-          "https://pitpowerapp.pt/wp-content/uploads/2022/01/219213.gif"
-        ],
-        sets: 1, reps: "15-20 min", rest: 0, restText: "Contínuo"
-      }
-    ]
+      }]
   }
 };
 
@@ -1136,6 +1267,63 @@ function chooseInitialWorkout(k) {
 }
 
 // --- BARRA "LIFE" DO TREINO EM PROGRESSO ---
+
+function getCardioAddon(wKey = state.activeWorkout) {
+  if (!state.cardioAddon) state.cardioAddon = {};
+  if (!state.cardioAddon[wKey]) {
+    state.cardioAddon[wKey] = {
+      enabled: false,
+      type: "Caminhada Inclinada (Zona 2)",
+      duration: "15-20 min (120-140 bpm)",
+      done: false
+    };
+  }
+  return state.cardioAddon[wKey];
+}
+
+function toggleCardioAddon(enabled) {
+  const c = getCardioAddon();
+  c.enabled = !!enabled;
+  if (!c.enabled) c.done = false;
+  saveState();
+  renderCardioAddonUI();
+  updateLifeBar();
+}
+
+function updateCardioAddon(field, val) {
+  const c = getCardioAddon();
+  c[field] = val;
+  saveState();
+}
+
+function toggleCardioAddonDone() {
+  const c = getCardioAddon();
+  c.done = !c.done;
+  saveState();
+  renderCardioAddonUI();
+  updateLifeBar();
+}
+
+function renderCardioAddonUI() {
+  const c = getCardioAddon();
+  const flag = document.getElementById("cardioEnabledFlag");
+  const fields = document.getElementById("cardioAddonFields");
+  const typeSel = document.getElementById("cardioTypeSelect");
+  const durInp = document.getElementById("cardioDurationInput");
+  const doneRow = document.getElementById("cardioDoneRow");
+  const checkBtn = document.getElementById("cardioCheckBtn");
+  if (!flag || !fields) return;
+
+  flag.checked = !!c.enabled;
+  fields.classList.toggle("hidden", !c.enabled);
+  typeSel.value = c.type || "Caminhada Inclinada (Zona 2)";
+  durInp.value = c.duration || "";
+  doneRow.classList.toggle("done", !!c.done);
+  checkBtn.style.background = c.done ? "var(--primary)" : "transparent";
+  checkBtn.style.borderColor = c.done ? "#ffffff" : "var(--border)";
+  checkBtn.style.color = c.done ? "#fff" : "transparent";
+}
+
 function updateLifeBar() {
   const wKey = state.activeWorkout;
   const w = WORKOUTS[wKey];
@@ -1148,6 +1336,11 @@ function updateLifeBar() {
     doneSets += exState.sets.filter(s => s.done).length;
   });
 
+  const cAddon = getCardioAddon(wKey);
+  if (cAddon.enabled) {
+    totalSets += 1;
+    if (cAddon.done) doneSets += 1;
+  }
   const pct = totalSets > 0 ? Math.round((doneSets / totalSets) * 100) : 0;
   document.getElementById("lifeFillBar").style.width = `${pct}%`;
   document.getElementById("lifeStatsText").textContent = `${doneSets}/${totalSets} séries (${pct}%)`;
@@ -1265,6 +1458,7 @@ function renderWorkout() {
   const w = WORKOUTS[wKey];
   document.getElementById("globalOption").value = state.globalOption;
   document.getElementById("workoutNoteInput").value = state.notes[wKey] || "";
+  renderCardioAddonUI();
 
   updateLifeBar();
 
@@ -1536,6 +1730,14 @@ function finishWorkout() {
     }
   });
 
+  const cAddon = getCardioAddon(wKey);
+  if (cAddon.enabled && cAddon.done) {
+    totalSetsDone += 1;
+    const label = `${cAddon.type}${cAddon.duration ? ` (${cAddon.duration})` : ""}`;
+    completedExercises.push(`Cardio: ${label}`);
+    state.lastPerformance["Cardio Final"] = label;
+  }
+
   if (totalSetsDone === 0) {
     alert("Marque pelo menos uma série concluída antes de salvar o treino.");
     return;
@@ -1559,6 +1761,7 @@ function finishWorkout() {
     exState.sets.forEach(s => s.done = false);
   });
   state.notes[wKey] = "";
+  if (state.cardioAddon && state.cardioAddon[wKey]) state.cardioAddon[wKey].done = false;
 
   saveState();
   renderWorkout();
