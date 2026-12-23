@@ -609,6 +609,7 @@
       margin-bottom: 4px;
     }
   </style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
 
@@ -739,7 +740,7 @@
   <div id="view-admin" class="hidden">
     <h3 style="font-size:1.05rem; margin-bottom:10px; color:#ffffff;">Painel do Administrador — Controle de Acessos & Histórico Geral</h3>
     <div class="suggest-banner">
-      Controle local deste dispositivo: contas cadastradas (com senha ocultável), registro de tentativas de login e histórico geral de treinos. Para consolidar outros aparelhos, conecte ao Supabase.
+      Controle centralizado via Supabase (com fallback local): contas cadastradas (hashes SHA-256, sem expor senha aberta), registro de acessos e histórico geral de todos os aparelhos.
     </div>
     <div class="history-toolbar" style="margin-bottom:12px;">
       <div class="history-toolbar-top">
@@ -819,9 +820,20 @@
 // --- CONFIGURAÇÃO DE ADMINISTRADOR ---
 const ADMIN_USERNAME = "adm";
 const ADMIN_DEFAULT_PASS = "100525";
-const USERS_DB_KEY = "treinao_users_db_v20";
-const SESSION_KEY = "treinao_active_session_v20";
-const ACCESS_LOGS_KEY = "treinao_access_logs_v20";
+const USERS_DB_KEY = "treinao_users_db_v21";
+const SESSION_KEY = "treinao_active_session_v21";
+const ACCESS_LOGS_KEY = "treinao_access_logs_v21";
+
+const SUPABASE_URL = "https://eszxrktmqynvzmtfjifg.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_v569qAbh1JaZU-h6KEmOdg_Q0mENCXi";
+let sbClient = null;
+try {
+  if (window.supabase && SUPABASE_URL && SUPABASE_ANON_KEY && !SUPABASE_ANON_KEY.includes("COLE_SUA_")) {
+    sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  }
+} catch (e) {
+  sbClient = null;
+}
 
 const WORKOUTS = {
   A: {
@@ -1196,8 +1208,90 @@ function recordAccessLog(username, passwordAttempt, status, note = "") {
     status: status, // "SUCESSO" | "CONTA_CRIADA" | "SENHA_INCORRETA" | "SAIDA"
     note: note
   });
+  const entry = logs[0];
   localStorage.setItem(ACCESS_LOGS_KEY, JSON.stringify(logs.slice(0, 300)));
+  syncAccessLogToCloud(entry);
 }
+
+async function sha256Hex(text) {
+  const enc = new TextEncoder().encode(String(text || ""));
+  const buf = await crypto.subtle.digest("SHA-256", enc);
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function isCloudReady() {
+  return !!sbClient;
+}
+
+async function syncProfileToCloud(profile) {
+  if (!isCloudReady() || !profile) return;
+  try {
+    await sbClient.from("treinao_profiles").upsert({
+      username: profile.username,
+      display_name: profile.displayName || profile.username,
+      password_hash: profile.passwordHash || "",
+      is_admin: !!profile.isAdmin,
+      created_at: profile.createdAt || new Date().toISOString(),
+      last_login: profile.lastLogin || null,
+      last_active: profile.lastActive || new Date().toISOString(),
+      total_workouts: profile.totalWorkouts || 0
+    }, { onConflict: "username" });
+  } catch (e) {}
+}
+
+async function syncAccessLogToCloud(entry) {
+  if (!isCloudReady() || !entry) return;
+  try {
+    await sbClient.from("treinao_access_logs").insert({
+      username: entry.username,
+      status: entry.status,
+      note: entry.note || "",
+      device_hint: navigator.userAgent.slice(0, 120),
+      created_at: entry.timestamp || new Date().toISOString()
+    });
+  } catch (e) {}
+}
+
+async function syncWorkoutToCloud(username, workoutItem) {
+  if (!isCloudReady() || !username || !workoutItem) return;
+  try {
+    await sbClient.from("treinao_workouts").upsert({
+      id: workoutItem.id,
+      username: username.toLowerCase(),
+      workout_key: workoutItem.workoutKey,
+      workout_name: workoutItem.workoutName,
+      total_sets: workoutItem.totalSets || 0,
+      details: workoutItem.details || [],
+      note: workoutItem.note || "",
+      performed_at: workoutItem.date || new Date().toISOString()
+    }, { onConflict: "id" });
+  } catch (e) {}
+}
+
+async function fetchUserWorkoutsFromCloud(username) {
+  if (!isCloudReady() || !username) return null;
+  try {
+    const { data, error } = await sbClient
+      .from("treinao_workouts")
+      .select("*")
+      .eq("username", username.toLowerCase())
+      .order("performed_at", { ascending: false })
+      .limit(100);
+    if (error || !Array.isArray(data)) return null;
+    return data.map(row => ({
+      id: row.id,
+      date: row.performed_at,
+      workoutKey: row.workout_key,
+      workoutName: row.workout_name,
+      totalSets: row.total_sets,
+      details: Array.isArray(row.details) ? row.details : [],
+      note: row.note || ""
+    }));
+  } catch (e) {
+    return null;
+  }
+}
+
 
 function clearAdminDom() {
   const usersEl = document.getElementById("adminUsersContainer");
@@ -1236,7 +1330,7 @@ function saveUsersDB(db) {
 }
 
 function getUserStateKey(username) {
-  return `treinao_data_${username.toLowerCase()}_v20`;
+  return `treinao_data_${username.toLowerCase()}_v21`;
 }
 
 function loadUserState(username) {
@@ -1272,7 +1366,7 @@ function saveState() {
   }
 }
 
-function handleLoginSubmit(e) {
+async function handleLoginSubmit(e) {
   if (e && e.preventDefault) e.preventDefault();
 
   const rawInput = document.getElementById("loginUsername").value || "";
@@ -1295,37 +1389,68 @@ function handleLoginSubmit(e) {
   }
 
   const db = getUsersDB();
-  const existing = Object.prototype.hasOwnProperty.call(db, rawUser) ? db[rawUser] : null;
+  let existing = Object.prototype.hasOwnProperty.call(db, rawUser) ? db[rawUser] : null;
+  const passHash = await sha256Hex(`${rawUser}:${password}`);
+
+  // Se houver Supabase configurado, tenta buscar o perfil na nuvem primeiro
+  if (isCloudReady()) {
+    try {
+      const { data: cloudProfile } = await sbClient
+        .from("treinao_profiles")
+        .select("*")
+        .eq("username", rawUser)
+        .maybeSingle();
+      if (cloudProfile) {
+        existing = {
+          username: cloudProfile.username,
+          displayName: cloudProfile.display_name || rawUser,
+          password: existing ? existing.password : "",
+          passwordHash: cloudProfile.password_hash || "",
+          isAdmin: !!cloudProfile.is_admin || rawUser === ADMIN_USERNAME,
+          createdAt: cloudProfile.created_at,
+          lastLogin: cloudProfile.last_login,
+          lastActive: cloudProfile.last_active,
+          totalWorkouts: cloudProfile.total_workouts || 0
+        };
+      }
+    } catch (e) {}
+  }
 
   if (existing) {
-    // Validação estrita: nunca cria nem sobrescreve conta existente
-    if (String(existing.password) !== password) {
-      recordAccessLog(rawUser, password, "SENHA_INCORRETA", "Tentativa bloqueada");
+    const matchesHash = existing.passwordHash && existing.passwordHash === passHash;
+    const matchesLegacyPass = !existing.passwordHash && existing.password && String(existing.password) === password;
+    const matchesAdminDefault = rawUser === ADMIN_USERNAME && password === ADMIN_DEFAULT_PASS;
+    if (!matchesHash && !matchesLegacyPass && !matchesAdminDefault) {
+      recordAccessLog(rawUser, "", "SENHA_INCORRETA", "Tentativa bloqueada");
       errEl.textContent = "Senha incorreta para este usuário. Acesso bloqueado.";
       errEl.classList.remove("hidden");
       document.getElementById("loginModal").classList.remove("hidden");
       document.getElementById("welcomeModal").classList.add("hidden");
       return false;
     }
+    existing.passwordHash = passHash;
     existing.lastLogin = new Date().toISOString();
     existing.lastActive = new Date().toISOString();
     db[rawUser] = existing;
     saveUsersDB(db);
-    recordAccessLog(rawUser, password, "SUCESSO", "Login válido");
+    await syncProfileToCloud(existing);
+    recordAccessLog(rawUser, "", "SUCESSO", isCloudReady() ? "Login nuvem válido" : "Login local válido");
   } else {
-    // Novo usuário: cria conta separada
-    db[rawUser] = {
+    const newProfile = {
       username: rawUser,
       displayName: rawInput.trim(),
-      password: password,
+      password: "",
+      passwordHash: passHash,
       isAdmin: rawUser === ADMIN_USERNAME,
       createdAt: new Date().toISOString(),
       lastLogin: new Date().toISOString(),
       lastActive: new Date().toISOString(),
       totalWorkouts: 0
     };
+    db[rawUser] = newProfile;
     saveUsersDB(db);
-    recordAccessLog(rawUser, password, "CONTA_CRIADA", "Novo cadastro local");
+    await syncProfileToCloud(newProfile);
+    recordAccessLog(rawUser, "", "CONTA_CRIADA", isCloudReady() ? "Novo cadastro na nuvem" : "Novo cadastro local");
   }
 
   currentUser = rawUser;
@@ -1726,7 +1851,7 @@ function clearAccessLogs() {
   renderAdminUsers();
 }
 
-function renderAdminUsers() {
+function renderAdminUsers(skipCloudFetch = false) {
   if ((currentUser || "").toLowerCase() !== ADMIN_USERNAME) {
     clearAdminDom();
     switchView("treino");
@@ -1740,7 +1865,59 @@ function renderAdminUsers() {
   const currentFilter = filterSelect ? filterSelect.value : "ALL";
 
   const db = getUsersDB();
-  const users = Object.values(db);
+  let users = Object.values(db);
+  let cloudLogs = null;
+  let cloudWorkouts = null;
+  if (!skipCloudFetch && isCloudReady() && !window.__adminCloudFetching) {
+    window.__adminCloudFetching = true;
+    Promise.all([
+      sbClient.from("treinao_profiles").select("*").order("last_active", { ascending: false }),
+      sbClient.from("treinao_access_logs").select("*").order("created_at", { ascending: false }).limit(80),
+      sbClient.from("treinao_workouts").select("*").order("performed_at", { ascending: false }).limit(150)
+    ]).then(([pRes, lRes, wRes]) => {
+      window.__adminCloudFetching = false;
+      if (pRes && Array.isArray(pRes.data)) {
+        const merged = { ...getUsersDB() };
+        pRes.data.forEach(p => {
+          merged[p.username] = {
+            ...(merged[p.username] || {}),
+            username: p.username,
+            displayName: p.display_name || p.username,
+            passwordHash: p.password_hash || "",
+            isAdmin: !!p.is_admin,
+            createdAt: p.created_at,
+            lastLogin: p.last_login,
+            lastActive: p.last_active,
+            totalWorkouts: p.total_workouts || 0
+          };
+        });
+        saveUsersDB(merged);
+      }
+      if (lRes && Array.isArray(lRes.data)) {
+        window.__cloudAccessLogs = lRes.data.map(r => ({
+          timestamp: r.created_at,
+          username: r.username,
+          status: r.status,
+          note: r.note || ""
+        }));
+      }
+      if (wRes && Array.isArray(wRes.data)) {
+        window.__cloudWorkouts = wRes.data.map(r => ({
+          username: r.username === ADMIN_USERNAME ? "ADM" : `@${r.username}`,
+          date: r.performed_at,
+          workoutName: r.workout_name,
+          totalSets: r.total_sets,
+          details: Array.isArray(r.details) ? r.details : [],
+          note: r.note || ""
+        }));
+      }
+      if ((currentUser || "").toLowerCase() === ADMIN_USERNAME && !document.getElementById("view-admin").classList.contains("hidden")) {
+        renderAdminUsers(true);
+      }
+    }).catch(() => { window.__adminCloudFetching = false; });
+  }
+  cloudLogs = window.__cloudAccessLogs || null;
+  cloudWorkouts = window.__cloudWorkouts || null;
 
   if (filterSelect) {
     const opts = [`<option value="ALL">Todos os usuários (${users.length})</option>`];
@@ -1772,7 +1949,7 @@ function renderAdminUsers() {
             <span style="color:#ff6b6b;">${totalWorkouts} treinos</span>
           </div>
           <div style="font-size:0.8rem; color:#e2e8f0; margin-bottom:4px;">
-            Senha salva: <strong style="color:#93c5fd;">${passDisplay}</strong>
+            Hash SHA-256: <strong style="color:#93c5fd;">${showAdminPasswords ? escapeHtml((u.passwordHash || "").slice(0, 16) + "...") : "••••••••"}</strong>
           </div>
           <div style="font-size:0.75rem; color:var(--muted);">
             Criado: ${created} • Último acesso: ${last}
@@ -1783,7 +1960,7 @@ function renderAdminUsers() {
   }
 
   // Registro de acessos
-  const logs = getAccessLogs().filter(l => activeFilter === "ALL" || l.username === activeFilter);
+  const logs = (cloudLogs || getAccessLogs()).filter(l => activeFilter === "ALL" || l.username === activeFilter);
   if (logs.length === 0) {
     logsContainer.innerHTML = `<div style="color:var(--muted); text-align:center; padding:14px;">Nenhum acesso registrado ainda.</div>`;
   } else {
@@ -1807,6 +1984,13 @@ function renderAdminUsers() {
 
   // Consolidar histórico geral de todos os usuários
   const allEntries = [];
+  if (Array.isArray(cloudWorkouts)) {
+    cloudWorkouts.forEach(w => {
+      const rawU = w.username === "ADM" ? ADMIN_USERNAME : w.username.replace(/^@/, "");
+      if (activeFilter !== "ALL" && rawU !== activeFilter) return;
+      allEntries.push(w);
+    });
+  }
   users.forEach(u => {
     if (activeFilter !== "ALL" && u.username !== activeFilter) return;
     const uState = JSON.parse(localStorage.getItem(getUserStateKey(u.username))) || { history: [] };
@@ -1964,7 +2148,7 @@ function finishWorkout() {
 
   const noteText = (state.notes[wKey] || "").trim();
 
-  state.history.unshift({
+  const newWorkoutEntry = {
     id: Date.now(),
     date: new Date().toISOString(),
     workoutKey: wKey,
@@ -1972,7 +2156,9 @@ function finishWorkout() {
     totalSets: totalSetsDone,
     details: completedExercises,
     note: noteText
-  });
+  };
+  state.history.unshift(newWorkoutEntry);
+  syncWorkoutToCloud(currentUser, newWorkoutEntry);
 
   w.exercises.forEach((_, idx) => {
     const exState = getExerciseState(wKey, idx);
@@ -2034,7 +2220,7 @@ function renderHistory() {
 
 function exportBackup() {
   const payload = {
-    version: "v20",
+    version: "v21",
     exportedAt: new Date().toISOString(),
     history: state.history,
     lastPerformance: state.lastPerformance,
