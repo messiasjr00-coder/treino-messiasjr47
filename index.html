@@ -830,8 +830,12 @@ let sbClient = null;
 try {
   if (window.supabase && SUPABASE_URL && SUPABASE_ANON_KEY && !SUPABASE_ANON_KEY.includes("COLE_SUA_")) {
     sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    console.log("[Treinão] Cliente Supabase inicializado:", SUPABASE_URL);
+  } else {
+    console.warn("[Treinão] SDK do Supabase não encontrado ou chave não configurada.");
   }
 } catch (e) {
+  console.error("[Treinão] Erro ao inicializar Supabase:", e);
   sbClient = null;
 }
 
@@ -1224,9 +1228,11 @@ function isCloudReady() {
 }
 
 async function syncProfileToCloud(profile) {
-  if (!isCloudReady() || !profile) return;
+  if (!isCloudReady() || !profile) {
+    return { ok: false, reason: "Cliente Supabase não inicializado." };
+  }
   try {
-    await sbClient.from("treinao_profiles").upsert({
+    const { error } = await sbClient.from("treinao_profiles").upsert({
       username: profile.username,
       display_name: profile.displayName || profile.username,
       password_hash: profile.passwordHash || "",
@@ -1236,26 +1242,44 @@ async function syncProfileToCloud(profile) {
       last_active: profile.lastActive || new Date().toISOString(),
       total_workouts: profile.totalWorkouts || 0
     }, { onConflict: "username" });
-  } catch (e) {}
+    if (error) {
+      console.error("[Treinão] Erro ao salvar perfil no Supabase:", error);
+      return { ok: false, reason: error.message || "Erro desconhecido ao salvar perfil." };
+    }
+    return { ok: true };
+  } catch (e) {
+    console.error("[Treinão] Exceção ao salvar perfil no Supabase:", e);
+    return { ok: false, reason: e.message || String(e) };
+  }
 }
 
 async function syncAccessLogToCloud(entry) {
-  if (!isCloudReady() || !entry) return;
+  if (!isCloudReady() || !entry) return { ok: false };
   try {
-    await sbClient.from("treinao_access_logs").insert({
+    const { error } = await sbClient.from("treinao_access_logs").insert({
       username: entry.username,
       status: entry.status,
       note: entry.note || "",
       device_hint: navigator.userAgent.slice(0, 120),
       created_at: entry.timestamp || new Date().toISOString()
     });
-  } catch (e) {}
+    if (error) {
+      console.error("[Treinão] Erro ao salvar log de acesso no Supabase:", error);
+      return { ok: false, reason: error.message };
+    }
+    return { ok: true };
+  } catch (e) {
+    console.error("[Treinão] Exceção ao salvar log de acesso no Supabase:", e);
+    return { ok: false, reason: e.message || String(e) };
+  }
 }
 
 async function syncWorkoutToCloud(username, workoutItem) {
-  if (!isCloudReady() || !username || !workoutItem) return;
+  if (!isCloudReady() || !username || !workoutItem) {
+    return { ok: false, reason: "Cliente Supabase não inicializado." };
+  }
   try {
-    await sbClient.from("treinao_workouts").upsert({
+    const { error } = await sbClient.from("treinao_workouts").upsert({
       id: workoutItem.id,
       username: username.toLowerCase(),
       workout_key: workoutItem.workoutKey,
@@ -1265,7 +1289,15 @@ async function syncWorkoutToCloud(username, workoutItem) {
       note: workoutItem.note || "",
       performed_at: workoutItem.date || new Date().toISOString()
     }, { onConflict: "id" });
-  } catch (e) {}
+    if (error) {
+      console.error("[Treinão] Erro ao salvar treino no Supabase:", error);
+      return { ok: false, reason: error.message || "Erro desconhecido ao salvar treino." };
+    }
+    return { ok: true };
+  } catch (e) {
+    console.error("[Treinão] Exceção ao salvar treino no Supabase:", e);
+    return { ok: false, reason: e.message || String(e) };
+  }
 }
 
 async function fetchUserWorkoutsFromCloud(username) {
@@ -1277,7 +1309,11 @@ async function fetchUserWorkoutsFromCloud(username) {
       .eq("username", username.toLowerCase())
       .order("performed_at", { ascending: false })
       .limit(100);
-    if (error || !Array.isArray(data)) return null;
+    if (error) {
+      console.error("[Treinão] Erro ao buscar treinos no Supabase:", error);
+      return null;
+    }
+    if (!Array.isArray(data)) return null;
     return data.map(row => ({
       id: row.id,
       date: row.performed_at,
@@ -1288,6 +1324,7 @@ async function fetchUserWorkoutsFromCloud(username) {
       note: row.note || ""
     }));
   } catch (e) {
+    console.error("[Treinão] Exceção ao buscar treinos no Supabase:", e);
     return null;
   }
 }
@@ -1392,15 +1429,17 @@ async function handleLoginSubmit(e) {
   let existing = Object.prototype.hasOwnProperty.call(db, rawUser) ? db[rawUser] : null;
   const passHash = await sha256Hex(`${rawUser}:${password}`);
 
-  // Se houver Supabase configurado, tenta buscar o perfil na nuvem primeiro
+  // Se houver Supabase configurado, busca o perfil na nuvem primeiro
   if (isCloudReady()) {
     try {
-      const { data: cloudProfile } = await sbClient
+      const { data: cloudProfile, error: fetchErr } = await sbClient
         .from("treinao_profiles")
         .select("*")
         .eq("username", rawUser)
         .maybeSingle();
-      if (cloudProfile) {
+      if (fetchErr) {
+        console.error("[Treinão] Erro ao consultar perfil no Supabase:", fetchErr);
+      } else if (cloudProfile) {
         existing = {
           username: cloudProfile.username,
           displayName: cloudProfile.display_name || rawUser,
@@ -1413,12 +1452,14 @@ async function handleLoginSubmit(e) {
           totalWorkouts: cloudProfile.total_workouts || 0
         };
       }
-    } catch (e) {}
+    } catch (e) {
+      console.error("[Treinão] Exceção ao consultar perfil no Supabase:", e);
+    }
   }
 
   if (existing) {
-    const matchesHash = existing.passwordHash && existing.passwordHash === passHash;
-    const matchesLegacyPass = !existing.passwordHash && existing.password && String(existing.password) === password;
+    const matchesHash = !!existing.passwordHash && existing.passwordHash === passHash;
+    const matchesLegacyPass = !existing.passwordHash && !!existing.password && String(existing.password) === password;
     const matchesAdminDefault = rawUser === ADMIN_USERNAME && password === ADMIN_DEFAULT_PASS;
     if (!matchesHash && !matchesLegacyPass && !matchesAdminDefault) {
       recordAccessLog(rawUser, "", "SENHA_INCORRETA", "Tentativa bloqueada");
@@ -1433,8 +1474,12 @@ async function handleLoginSubmit(e) {
     existing.lastActive = new Date().toISOString();
     db[rawUser] = existing;
     saveUsersDB(db);
-    await syncProfileToCloud(existing);
-    recordAccessLog(rawUser, "", "SUCESSO", isCloudReady() ? "Login nuvem válido" : "Login local válido");
+    const syncRes = await syncProfileToCloud(existing);
+    if (!syncRes.ok) {
+      errEl.textContent = "Aviso: falha ao sincronizar login no Supabase (" + syncRes.reason + ").";
+      errEl.classList.remove("hidden");
+    }
+    recordAccessLog(rawUser, "", "SUCESSO", syncRes.ok ? "Login nuvem válido" : "Login local (erro nuvem)");
   } else {
     const newProfile = {
       username: rawUser,
@@ -1447,10 +1492,15 @@ async function handleLoginSubmit(e) {
       lastActive: new Date().toISOString(),
       totalWorkouts: 0
     };
+    const syncRes = await syncProfileToCloud(newProfile);
+    if (!syncRes.ok) {
+      errEl.textContent = "Erro ao criar conta na nuvem (Supabase): " + syncRes.reason;
+      errEl.classList.remove("hidden");
+      return false;
+    }
     db[rawUser] = newProfile;
     saveUsersDB(db);
-    await syncProfileToCloud(newProfile);
-    recordAccessLog(rawUser, "", "CONTA_CRIADA", isCloudReady() ? "Novo cadastro na nuvem" : "Novo cadastro local");
+    recordAccessLog(rawUser, "", "CONTA_CRIADA", "Novo cadastro na nuvem");
   }
 
   currentUser = rawUser;
@@ -1755,7 +1805,6 @@ function buildRoutineSuggestion() {
     }
   });
 
-  // Se o usuário ainda não tem histórico, entrega uma sugestão equilibrada padrão (sem rotina pessoal fixa)
   if (history.length === 0) {
     return {
       badge: "Sugestão Inicial Equilibrada",
@@ -1772,7 +1821,6 @@ function buildRoutineSuggestion() {
     };
   }
 
-  // Ordenar treinos priorizando os que o usuário fez MENOS vezes ou há MAIS tempo
   const keys = Object.keys(WORKOUTS);
   const prioritized = [...keys].sort((a, b) => {
     if (counts[a] !== counts[b]) return counts[a] - counts[b];
@@ -1876,6 +1924,9 @@ function renderAdminUsers(skipCloudFetch = false) {
       sbClient.from("treinao_workouts").select("*").order("performed_at", { ascending: false }).limit(150)
     ]).then(([pRes, lRes, wRes]) => {
       window.__adminCloudFetching = false;
+      if (pRes && pRes.error) console.error("[Treinão] Admin profiles error:", pRes.error);
+      if (lRes && lRes.error) console.error("[Treinão] Admin logs error:", lRes.error);
+      if (wRes && wRes.error) console.error("[Treinão] Admin workouts error:", wRes.error);
       if (pRes && Array.isArray(pRes.data)) {
         const merged = { ...getUsersDB() };
         pRes.data.forEach(p => {
@@ -1914,7 +1965,10 @@ function renderAdminUsers(skipCloudFetch = false) {
       if ((currentUser || "").toLowerCase() === ADMIN_USERNAME && !document.getElementById("view-admin").classList.contains("hidden")) {
         renderAdminUsers(true);
       }
-    }).catch(() => { window.__adminCloudFetching = false; });
+    }).catch((err) => {
+      console.error("[Treinão] Admin cloud fetch exception:", err);
+      window.__adminCloudFetching = false;
+    });
   }
   cloudLogs = window.__cloudAccessLogs || null;
   cloudWorkouts = window.__cloudWorkouts || null;
@@ -1941,7 +1995,6 @@ function renderAdminUsers(skipCloudFetch = false) {
       const created = u.createdAt ? new Date(u.createdAt).toLocaleDateString("pt-BR") : "—";
       const last = u.lastActive ? new Date(u.lastActive).toLocaleString("pt-BR") : created;
       const badge = u.username === ADMIN_USERNAME ? "ADM (@adm)" : `@${u.username}`;
-      const passDisplay = showAdminPasswords ? escapeHtml(u.password || "") : "••••••••";
       return `
         <div class="admin-card">
           <div class="admin-card-top">
@@ -1959,7 +2012,6 @@ function renderAdminUsers(skipCloudFetch = false) {
     }).join("");
   }
 
-  // Registro de acessos
   const logs = (cloudLogs || getAccessLogs()).filter(l => activeFilter === "ALL" || l.username === activeFilter);
   if (logs.length === 0) {
     logsContainer.innerHTML = `<div style="color:var(--muted); text-align:center; padding:14px;">Nenhum acesso registrado ainda.</div>`;
@@ -1982,7 +2034,6 @@ function renderAdminUsers(skipCloudFetch = false) {
     }).join("");
   }
 
-  // Consolidar histórico geral de todos os usuários
   const allEntries = [];
   if (Array.isArray(cloudWorkouts)) {
     cloudWorkouts.forEach(w => {
@@ -2110,7 +2161,7 @@ function resetTimer() {
 }
 
 // --- HISTÓRICO E BACKUPS ---
-function finishWorkout() {
+async function finishWorkout() {
   const wKey = state.activeWorkout;
   const w = WORKOUTS[wKey];
   const completedExercises = [];
@@ -2158,7 +2209,7 @@ function finishWorkout() {
     note: noteText
   };
   state.history.unshift(newWorkoutEntry);
-  syncWorkoutToCloud(currentUser, newWorkoutEntry);
+  const cloudRes = await syncWorkoutToCloud(currentUser, newWorkoutEntry);
 
   w.exercises.forEach((_, idx) => {
     const exState = getExerciseState(wKey, idx);
@@ -2168,7 +2219,11 @@ function finishWorkout() {
 
   saveState();
   renderWorkout();
-  alert("Treino salvo no histórico com sucesso!");
+  if (cloudRes && !cloudRes.ok) {
+    alert("Treino salvo localmente, mas houve erro ao enviar para o Supabase: " + cloudRes.reason);
+  } else {
+    alert("Treino salvo no histórico com sucesso!");
+  }
   switchView("historico");
 }
 
