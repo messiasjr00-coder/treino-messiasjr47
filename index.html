@@ -687,7 +687,7 @@
       <div class="thinking-emoji-wrap" aria-hidden="true">
         <span class="thinking-emoji-char" role="img" aria-label="Emoji pensativo">🤔</span>
       </div>
-      <h2>Selecione o seu treino</h2>
+      <h2>Vai treinar o que hoje?</h2>
       <div id="modalOptions" class="modal-options"></div>
     </div>
     <div id="modalFeedback" class="redirect-feedback hidden">
@@ -823,7 +823,7 @@
         <option value="B">Peito e Tríceps</option>
         <option value="C">Perna: Posterior, Glúteo e Panturrilha</option>
         <option value="D">Costa e Bíceps</option>
-        <option value="E">Ombro, Antebraço e Cardio</option>
+        <option value="E">Ombro e Antebraço</option>
       </select>
       <input type="file" id="importFileInput" accept=".json,application/json" class="hidden" onchange="handleImportBackup(event)" />
     </div>
@@ -853,7 +853,7 @@
 
 <script>
 // --- MODO 100% LOCAL (SEM SUPABASE, SEM LOGIN, SEM PAINEL ADMIN) ---
-const LOCAL_STATE_KEY = "treinao_messiasjr47_local_v25";
+const LOCAL_STATE_KEY = "treinao_messiasjr47_local_v26";
 
 let state = {
   activeWorkout: "A",
@@ -1167,7 +1167,7 @@ const WORKOUTS = {
     ]
   },
   E: {
-    title: "Ombro, Antebraço e Cardio",
+    title: "Ombro e Antebraço",
     subtitle: "Deltoides + Trapézio + Antebraço",
     exercises: [
       {
